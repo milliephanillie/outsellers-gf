@@ -1,0 +1,22 @@
+{
+    "name": "outsellers/outsellers-gf",
+    "autoload": {
+        "psr-4": {
+            "OtslrGf\\": "src/"
+        }
+    },
+    "authors": [
+        {
+            "name": "milliephanillie",
+            "email": "me@philiparudy.com"
+        }
+    ],
+    "require": {
+
+    },
+    "config": {
+        "platform": {
+            "php": "7.4.33"
+        }
+    }
+}

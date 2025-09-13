@@ -228,6 +228,7 @@ body .otslr-website-wrapper,
 body .otslr-phone-wrapper,
 body .otslr-name-wrapper,
 body .otslr-number-wrapper,
+body .otslr-password-wrapper,
 body .otslr-address-wrapper,
 body .otslr-text-wrapper {
     display: flex !important;
@@ -280,6 +281,7 @@ body .otslr-radio-wrapper > div  {
 }
 
 .otslr-paragraph-wrapper > div,
+.otslr-password-wrapper > div,
 .otslr-select-wrapper > div,
 .otslr-text-wrapper > div,
 .otslr-address-wrapper > div,
@@ -323,6 +325,7 @@ body .otslr-radio-wrapper > div  {
 
 
 .otslr-date-wrapper input,
+.otslr-password-wrapper input,
 .otslr-email-wrapper input,
 .otslr-phone-wrapper input,
 .otslr-website-wrapper input,
@@ -338,9 +341,12 @@ body .otslr-radio-wrapper > div  {
     border: 1px solid var(--primary_color) !important;
 }
 
+.otslr-password-wrapper > div,
 .otslr-name-wrapper > div {
     padding-inline: calc(var(--gf-field-gap-x)/ 2);
 }
+
+.otslr-password-wrapper > div > div,
 .otslr-name-wrapper > div > div {
     margin-inline: 0 !important;
 }

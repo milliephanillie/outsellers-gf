@@ -1,6 +1,6 @@
 <?php
 /**
- * Plugin Name:     Outsellers GF
+ * Plugin Name:     OTSLR Gravity Forms for Memberpress
  * Plugin URI:      https://philiparudy.com
  * Description:     A simple plugin to extend gravity forms
  * Author:          Philip Rudy
@@ -17,236 +17,233 @@ define('OUTSELLERS_GF_PLUGIN_PATH', plugin_dir_path(__FILE__));
 define('OUTSELLERS_GF_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('OUTSELLERS_GF_ASSETS_VERSION', '1.0.1');
 
-include_once 'filters.php';
+require_once 'vendor/autoload.php';
+
+use OtslrGf\Includes\OtslrLogger;
+
+/**
+ * Single lightweight logger used everywhere.
+ * Uses OtslrLogger::custom_write() when available; falls back to error_log().
+ * Safe to include multiple times thanks to function_exists guard.
+ *
+ * @param string $message
+ * @param array  $context  Optional key/value context; JSON-encoded
+ * @param string $file     Optional filename (relative to wp-content/), defaults to 'otslr.log'
+ * @param string|null $path Optional absolute dir path override; defaults to ABSPATH . 'wp-content/'
+ */
+if (!function_exists('otslr_logger')) {
+  function otslr_logger($message, array $context = [], $file = 'otslr.log', $path = null) {
+    // Normalize message
+    if (is_array($message) || is_object($message)) {
+      // allow array/object as message for convenience
+      $message = function_exists('wp_json_encode') ? wp_json_encode($message) : json_encode($message);
+    } else {
+      $message = (string) $message;
+    }
+
+    // Append JSON context if provided
+    if (!empty($context)) {
+      $json = function_exists('wp_json_encode') ? wp_json_encode($context) : json_encode($context);
+      $message .= ' | ' . $json;
+    }
+
+    // Standard prefix
+    $prefix = '[OTSLR] ';
+
+    // Prefer project logger class if present
+    if (class_exists('OtslrLogger') && method_exists('OtslrLogger', 'custom_write')) {
+      try {
+        // OtslrLogger::custom_write handles file pathing; we pass our prefixed message
+        \OtslrLogger::custom_write($prefix . $message, $file, $path);
+        return;
+      } catch (\Throwable $e) {
+        // Fall back if the class throws
+        error_log($prefix . '[fallback] ' . $message . ' | {"logger_error":"' . $e->getMessage() . '"}');
+        return;
+      }
+    }
+
+    // Fallback: PHP/system error_log
+    error_log($prefix . '[' . $file . '] ' . $message);
+  }
+}
+
+use OtslrGf\Routes\OtslrGfFieldRoute;
+$OtslrGfFieldRoute = new OtslrGfFieldRoute();
+add_action('rest_api_init', [$OtslrGfFieldRoute, 'boot']);
+
+\OtslrGf\Includes\OtslrCalendarGate::boot();
+\OtslrGf\Includes\OtslrMemberpressSync::boot();
+\OtslrGf\Includes\OtslrEventAutoPopulateAndCalendar::boot();
+\OtslrGf\Includes\OtslrWeDoAccountHandler::boot();
+\OtslrGf\Includes\OtslrEntryLoginRelay::boot();
+\OtslrGf\Includes\OtslrPerUserCalendar::boot();
+\OtslrGf\Includes\OtslrPopulateZipCodeField::boot();
+
+use \OtslrGf\Includes\OtslrEventFieldHtml;
+$otslrEventFieldHtml = new OtslrEventFieldHtml();
+
+include 'filters.php';
+include 'footer-service-area-modal.php';
+
+add_filter('mepr_view_paths', function($paths) {
+	$custom_path = trailingslashit(OUTSELLERS_GF_PLUGIN_PATH) . 'templates/memberpress';
+	array_unshift($paths, $custom_path);
+	return $paths;
+});
+
+// ---- Constants for this snippet pack ----
+if ( ! defined('OUTSELLERS_WJR_DIR') ) {
+  define('OUTSELLERS_WJR_DIR', plugin_dir_path(__FILE__) . 'snippets/wedo-junkremoval/');
+}
+if ( ! defined('OUTSELLERS_WJR_URL') ) {
+  define('OUTSELLERS_WJR_URL', plugin_dir_url(__FILE__) . 'snippets/wedo-junkremoval/');
+}
+
+// // ---- Include all PHP in the folder (once) ----
+// add_action('init', function () {
+//   if ( ! is_dir(OUTSELLERS_WJR_DIR) ) { return; }
+//   foreach (glob(OUTSELLERS_WJR_DIR . '*.php') as $php_file) {
+//     include_once $php_file;
+//   }
+// });
+
+// // ---- Enqueue CSS (cache-busted by filemtime) ----
+// add_action('wp_enqueue_scripts', function () {
+//   $css_path = OUTSELLERS_WJR_DIR . 'css/gf-styles.css';
+//   if ( file_exists($css_path) ) {
+//     wp_enqueue_style(
+//       'outsellers-wjr-gf-styles',
+//       OUTSELLERS_WJR_URL . 'css/gf-styles.css',
+//       [],
+//       time()
+//     );
+//   }
+// });
 
 class OtslrGf {
 	public function boot() {
-		add_action('wp_enqueue_scripts', [$this, 'maybe_enqueue_styles']);
-		add_filter('mepr-signup-styles', [$this, 'enqueue_mepr_styles']);
+		add_action('wp_enqueue_scripts', [$this, 'enqueue_assets']);
+		// add_filter('mepr-signup-styles', [$this, 'enqueue_mepr_styles']);
 	}
 
-	public function maybe_enqueue_styles() {
-		wp_enqueue_style('otslr-gf', OUTSELLERS_GF_PLUGIN_URL . 'resources/assets/css/otslr-gf.css', [], time());
-		//wp_enqueue_style('otslr-gf', OUTSELLERS_GF_PLUGIN_URL . 'resources/otslr-gf.css', [], time());
-		wp_enqueue_style('otslr-gf', OUTSELLERS_GF_PLUGIN_URL . 'resources/aa.css', [], time());
-		
+	public function enqueue_assets() {
+		$ver         = defined('OUTSELLERS_GF_ASSETS_VERSION') ? OUTSELLERS_GF_ASSETS_VERSION : (defined('WP_DEBUG') && WP_DEBUG ? time() : '1.0.0');
+		$plugin_url  = defined('OUTSELLERS_GF_PLUGIN_URL') ? OUTSELLERS_GF_PLUGIN_URL : plugin_dir_url(__FILE__);
+		$plugin_path = defined('OUTSELLERS_GF_PLUGIN_PATH') ? OUTSELLERS_GF_PLUGIN_PATH : plugin_dir_path(__FILE__);
+
+		// CSS (existing)
+		wp_enqueue_style('gf-styles', $plugin_url . 'resources/assets/css/gf-styles.css', [], $ver);
+
+		// A tiny runtime JS handle to attach localized data (use file if present, else inline-only)
+		$runtime_fs  = trailingslashit($plugin_path) . 'resources/assets/js/otslr-gf-runtime.js';
+		$runtime_url = file_exists($runtime_fs) ? $plugin_url . 'resources/assets/js/otslr-gf-runtime.js' : '';
+		$deps        = []; // add core deps here if you want, e.g. ['wp-util']
+
+		wp_register_script('otslr-gf-runtime', $runtime_url, $deps, $ver, true);
+		wp_enqueue_script('otslr-gf-runtime');
+
+		// Build robust, sanitized config
+		$post_id    = get_queried_object_id();
+		$user       = wp_get_current_user();
+		$is_logged  = is_user_logged_in();
+		$is_admin   = current_user_can('manage_options');
+
+		// MemberPress active membership flag (best-effort, won’t fatal if MP not active)
+		$has_membership = false;
+		if ($is_logged && class_exists('MeprUser')) {
+			try {
+				$mpu  = new \MeprUser(get_current_user_id());
+				$subs = (array) $mpu->active_product_subscriptions('ids');
+				$has_membership = !empty($subs);
+			} catch (\Throwable $e) {
+				$has_membership = false;
+			}
+		}
+
+		// REST roots and endpoints
+		$rest_root_abs = trailingslashit( get_rest_url() );        // e.g. https://example.com/wp-json/
+		$rest_root_rel = trailingslashit( wp_make_link_relative( $rest_root_abs ) ); // e.g. /wp-json/
+
+		$entries_abs   = get_rest_url( null, 'otslr/v1/entries' );
+		$terms_abs     = get_rest_url( null, 'otslr/v1/terms/zip-codes' );
+
+		$entries_rel   = wp_make_link_relative( $entries_abs );
+		$terms_rel     = wp_make_link_relative( $terms_abs );
+
+		// Gravity Forms / bean values (best-effort)
+		$form_id        = class_exists('\OtslrGf\Includes\OtslrFormBean') ? (int) \OtslrGf\Includes\OtslrFormBean::$form_id : 0;
+		if (!$form_id && class_exists('\OtslrGf\Includes\OtslrFormBean')) {
+			$form_id = (int) \OtslrGf\Includes\OtslrFormBean::$modify_event_form_id;
+		}
+		$zip_field_id   = class_exists('\OtslrGf\Includes\OtslrFormBean') ? (int) \OtslrGf\Includes\OtslrFormBean::$zip_code_field_id : 0;
+		$event_field_id = class_exists('\OtslrGf\Includes\OtslrFormBean') ? (int) (\OtslrGf\Includes\OtslrFormBean::$event_field_id ?? \OtslrGf\Includes\OtslrFormBean::$modify_event_field_id) : 0;
+		$tz_default     = class_exists('\OtslrGf\Includes\OtslrFormBean') ? (string) \OtslrGf\Includes\OtslrFormBean::$tz : wp_timezone_string();
+
+    	$members_abs   = get_rest_url( null, 'otslr/v1/members' );
+    	$members_rel   = wp_make_link_relative( $members_abs );
+
+		// Final localized object
+		$cfg = [
+			'site' => [
+				'siteUrl'  => esc_url( site_url() ),
+				'homeUrl'  => esc_url( home_url('/') ),
+				'ajaxUrl'  => esc_url( admin_url('admin-ajax.php') ),
+				'pluginUrl'=> esc_url( $plugin_url ),
+				'themeUrl' => esc_url( get_stylesheet_directory_uri() . '/' ),
+			],
+			'rest' => [
+				'nonce'     => wp_create_nonce('wp_rest'),
+				'rootAbs'   => esc_url( $rest_root_abs ),
+				'root'      => esc_url( $rest_root_rel ),
+				'namespace' => 'otslr/v1',
+				'entries'   => esc_url( $entries_rel ),
+				'entriesAbs'=> esc_url( $entries_abs ),
+				'termsZip'  => esc_url( $terms_rel ),
+				'termsZipAbs'=> esc_url( $terms_abs ),
+        'members'    => esc_url( $members_rel ),
+        'membersAbs' => esc_url( $members_abs ),
+			],
+			'user' => [
+				'isLoggedIn'     => (bool) $is_logged,
+				'isAdmin'        => (bool) $is_admin,
+				'id'             => (int) get_current_user_id(),
+				'email'          => $user && $user->user_email ? (string) $user->user_email : '',
+				'login'          => $user && $user->user_login ? (string) $user->user_login : '',
+				'hasMembership'  => (bool) $has_membership,
+			],
+			'context' => [
+				'postId'         => (int) $post_id,
+				'timezone'       => (string) $tz_default,
+				'nowIso'         => gmdate('c'),
+			],
+			'gf' => [
+				'formId'        => (int) $form_id,
+				'zipFieldId'    => (int) $zip_field_id,
+				'eventFieldId'  => (int) $event_field_id,
+			],
+		];
+
+		wp_localize_script('otslr-gf-runtime', 'OtslrGf', $cfg);
 	}
 
 	public function enqueue_mepr_styles($prereqs) {
-		if (!is_array($prereqs)) {
-			$prereqs = [];
-		}
-
+		if (!is_array($prereqs)) $prereqs = [];
 		wp_register_style(
 			'outsellers-checkout',
 			OUTSELLERS_GF_PLUGIN_URL . 'resources/assets/css/outsellers-checkout.css',
 			[],
-			OUTSELLERS_GF_ASSETS_VERSION
+			defined('OUTSELLERS_GF_ASSETS_VERSION') ? OUTSELLERS_GF_ASSETS_VERSION : '1.0.0'
 		);
-
 		$prereqs[] = 'outsellers-checkout';
-
 		return $prereqs;
 	}
 }
-
-// add_action('wp_enqueue_scripts', function () {
-//     if (function_exists('gravity_form_enqueue_scripts')) {
-//         gravity_form_enqueue_scripts(2, true); // Replace 2 with your actual form ID
-//     }
-
-//     // Manually enqueue core Gravity Forms scripts
-//     wp_enqueue_script('gform_gravityforms', GFCommon::get_base_url() . '/js/gravityforms.min.js', ['jquery'], null, true);
-//     wp_enqueue_script('gform_json', GFCommon::get_base_url() . '/js/jquery.json.min.js', ['jquery'], null, true);
-//     wp_enqueue_script('gform_conditional_logic', GFCommon::get_base_url() . '/js/conditional_logic.min.js', ['jquery'], null, true);
-//     wp_enqueue_script('gform_form', GFCommon::get_base_url() . '/js/form.min.js', ['jquery'], null, true);
-// });
-
 
 
 $otslrGf = new OtslrGf();
 add_action('init', [$otslrGf, 'boot']);
 
-add_filter('mepr_view_paths', function($paths) {
-	$custom_path = trailingslashit(plugin_dir_path(__FILE__)) . 'templates/memberpress';
-	array_unshift($paths, $custom_path);
-	return $paths;
-});
-
-
-add_action('init', 'set_otslr_global_price');
-function set_otslr_global_price() {
-	$form_id = 4;
-	$form = GFAPI::get_form($form_id);
-
-	$field_workers = GFAPI::get_field($form, 11);
-	$field_hours   = GFAPI::get_field($form, 12);
-
-	$total_workers = (int) ($field_workers->choices[0]['value'] ?? 0);
-	$job_length    = (int) ($field_hours->choices[0]['value'] ?? 0);
-
-	if (!$total_workers || !$job_length) {
-		return;
-	}
-
-	$product_id = 1728;
-
-	if (have_rows('prices', $product_id)) {
-		while (have_rows('prices', $product_id)) {
-			the_row();
-
-			$acf_job_length    = (int) get_sub_field('job_length_hr');
-			$acf_hourly_rate   = (float) str_replace('$', '', get_sub_field('worker_hourly'));
-			$acf_downpayment   = (float) str_replace('$', '', get_sub_field('downpayment_per_worker'));
-
-			if ($acf_job_length === $job_length) {
-				global $book_price, $amount_due_now, $amount_due_later;
-
-				$book_price = $acf_hourly_rate * $acf_job_length * $total_workers;
-				$amount_due_now = $acf_downpayment * $total_workers;
-				$amount_due_later = $book_price - $amount_due_now;
-
-				return;
-			}
-		}
-	}
-}
-
-
-// add_action('wp_enqueue_scripts', 'outsellers_scripts');
-// function outsellers_scripts() {
-// 	$form_id = 4;
-// 	$form = GFAPI::get_form($form_id);
-
-// 	$field_workers = GFAPI::get_field($form, 11);
-// 	$field_hours   = GFAPI::get_field($form, 12);
-
-// 	$worker_choices = $field_workers->choices ?? [];
-// 	$hours_choices  = $field_hours->choices ?? [];
-
-// 	global $bookChoices;
-// 	$bookChoices = [
-// 		'worker' => $worker_choices,
-// 		'hours'  => $hours_choices,
-// 	];
-
-// 	$worker_choices_first_value = (int) ($worker_choices[0]['value'] ?? 0); // Number of workers
-// 	$hours_choices_first_value  = (int) ($hours_choices[0]['value'] ?? 0); // Job length in hours
-
-// 	$product_post_id = 1728;
-// 	$price = '';
-// 	$amount_due_now = '';
-// 	$amount_due_later = '';
-
-// 	if (have_rows('prices', $product_post_id)) {
-// 		while (have_rows('prices', $product_post_id)) {
-// 			the_row();
-
-// 			$acf_job_length  = (int) get_sub_field('job_length_hr');
-// 			$acf_hourly_rate = (float) str_replace('$', '', get_sub_field('worker_hourly'));
-// 			$acf_downpayment = (float) str_replace('$', '', get_sub_field('downpayment_per_worker'));
-
-// 			if ($acf_job_length === $hours_choices_first_value) {
-// 				$total_workers = $worker_choices_first_value;
-
-// 				$price = $acf_hourly_rate * $acf_job_length * $total_workers;
-// 				$amount_due_now = $acf_downpayment * $total_workers;
-// 				$amount_due_later = $price - $amount_due_now;
-
-// 				break;
-// 			}
-// 		}
-// 	}
-
-// 	// wp_register_script(
-// 	// 	'outsellers-mepr-forms',
-// 	// 	OUTSELLERS_GF_PLUGIN_URL . 'resources/assets/js/outsellers-mepr-forms.js',
-// 	// 	[],
-// 	// 	null,
-// 	// 	true
-// 	// );
-
-// 	// wp_enqueue_script('outsellers-mepr-forms');
-// 	// wp_localize_script('outsellers-mepr-forms', 'outsellersForms', [
-// 	// 	'siteUrl'             => site_url(),
-// 	// 	'restUrl'             => trailingslashit(site_url() . '/' . rest_get_url_prefix()),
-// 	// 	'coupon_nonce'        => wp_create_nonce('mepr_coupons'),
-// 	// 	'iconsPath'           => OUTSELLERS_GF_PLUGIN_URL . 'resources/assets/images/icons/',
-// 	// 	'ajaxUrl'             => admin_url('admin-ajax.php'),
-// 	// 	'post_id'             => $product_post_id,
-// 	// 	'mepr_product_id'     => $product_post_id,
-// 	// 	'restNonce'           => wp_create_nonce('wp_rest'),
-// 	// 	'forgot_password_url' => site_url('/login/?action=forgot_password'),
-// 	// 	'current_user_id'     => get_current_user_id(),
-// 	// 	'current_user_email'  => wp_get_current_user()->user_email,
-// 	// 	'current_user_login'  => wp_get_current_user()->user_login,
-// 	// 	'price'               => $price,
-// 	// 	'amount_due_now'      => $amount_due_now,
-// 	// 	'amount_due_later'    => $amount_due_later,
-// 	// 	'worker_choice_value' => $worker_choices_first_value,
-// 	// 	'hour_choice_value'   => $hours_choices_first_value,
-// 	// ]);
-// }
-
-
-
-add_action('rest_api_init', function () {
-	register_rest_route('otslr/v1', '/get-pricing/', [
-		'methods'  => 'GET',
-		'callback' => 'otslr_get_dynamic_pricing',
-		'permission_callback' => '__return_true',
-		'args' => [
-			'workers' => [
-				'required' => true,
-				'type'     => 'string'
-			],
-			'hours' => [
-				'required' => true,
-				'type'     => 'string'
-			],
-		],
-	]);
-});
-
-
-function otslr_get_dynamic_pricing(WP_REST_Request $request) {
-	$workers = (int) sanitize_text_field($request->get_param('workers'));
-	$hours   = (int) sanitize_text_field($request->get_param('hours'));
-
-	if (!$workers || !$hours) {
-		return new WP_Error('invalid_params', 'Workers and hours are required and must be numeric.', ['status' => 400]);
-	}
-
-	$product_id = 1728;
-	$price_rows = get_field('prices', $product_id);
-
-	if (!empty($price_rows) && is_array($price_rows)) {
-		foreach ($price_rows as $row) {
-			$acf_job_length  = (int) $row['job_length_hr'];
-			$acf_hourly_rate = (float) str_replace('$', '', $row['worker_hourly']);
-			$acf_downpayment = (float) str_replace('$', '', $row['downpayment_per_worker']);
-
-			if ($acf_job_length === $hours) {
-				$total_price  = $acf_hourly_rate * $hours * $workers;
-				$due_now      = $acf_downpayment * $workers;
-				$due_later    = $total_price - $due_now;
-				$redirect_url = get_permalink($product_id);
-
-				return [
-					'due_now'      => number_format($due_now, 2),
-					'due_later'    => number_format($due_later, 2),
-					'total_price'  => number_format($total_price, 2),
-					'redirect_url' => $redirect_url,
-				];
-			}
-		}
-	}
-
-	return new WP_Error('no_match', 'No matching pricing tier found.', ['status' => 404]);
-}
-
-
-
-
-
-
+use OtslrGf\Includes\OtslrWeDoAccountHandler;
+$OtslrWeDoAccountHandler = new OtslrWeDoAccountHandler();
+add_action('init', [$OtslrWeDoAccountHandler, 'boot']);
